@@ -41,3 +41,6 @@ Thumbs.db
 *.pdf
 model_cache/
 *.log
+node_modules/
+package-lock.json
+package.json

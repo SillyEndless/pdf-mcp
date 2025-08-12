@@ -253,17 +253,19 @@ class ModelManager:
                 dummy_input = torch.randn(1, 3, 224, 224)
                 model(dummy_input)
 
-    def _load_spacy(self):
+    def _load_spacy(self, model_name=None):
         try:
-            return spacy.load('en_core_web_sm')
+            model_name = model_name or 'en_core_web_sm'
+            return spacy.load(model_name)
         except OSError:
             spacy.cli.download('en_core_web_sm')
             return spacy.load('en_core_web_sm')
 
-    def _load_classifier(self):
+    def _load_classifier(self, model_name=None):
         print("Loading classifier model...")
+        model_name = model_name or 'facebook/bart-large-mnli'
         model = pipeline("zero-shot-classification",
-                        model='facebook/bart-large-mnli',
+                        model=model_name,
                         device=self.device)
         
         if self._model_configs['classifier']['quantize']['enabled']:
@@ -274,9 +276,10 @@ class ModelManager:
             )
         return model
 
-    def _load_sentence_transformer(self):
+    def _load_sentence_transformer(self, model_name=None):
         print("Loading sentence transformer model...")
-        model = SentenceTransformer('paraphrase-MiniLM-L6-v2')
+        model_name = model_name or 'paraphrase-MiniLM-L6-v2'
+        model = SentenceTransformer(model_name)
         model = model.to(self.device)
         
         if self._model_configs['sentence_transformer']['quantize']['enabled']:
@@ -649,6 +652,7 @@ async def get_pdf_metadata(file_path: str) -> Dict[str, Any]:
     try:
         doc = fitz.open(file_path)
         metadata = doc.metadata
+        page_count = doc.page_count
         doc.close()
         return {
             "title": metadata.get("title", "未知"),
@@ -659,7 +663,7 @@ async def get_pdf_metadata(file_path: str) -> Dict[str, Any]:
             "producer": metadata.get("producer", "未知"),
             "creation_date": metadata.get("creationDate", "未知"),
             "modification_date": metadata.get("modDate", "未知"),
-            "page_count": doc.page_count
+            "page_count": page_count
         }
     except Exception as e:
         return {"error": str(e)}
@@ -712,10 +716,15 @@ async def detect_languages(file_path: str) -> Dict[str, Any]:
     """检测文档中的语言"""
     try:
         text = pdfminer_extract_text(file_path)
+        
+        # 使用 langdetect 检测主要语言
+        primary_language = detect(text)
+        
+        # 计算语言分布
         with ModelContext('spacy', model_manager) as nlp:
             # 将文本分成段落
             paragraphs = text.split('\n\n')
-            language_info = []
+            language_distribution = {}
             
             for para in paragraphs:
                 if not para.strip():
@@ -723,25 +732,25 @@ async def detect_languages(file_path: str) -> Dict[str, Any]:
                     
                 try:
                     lang = detect(para)
-                    doc = nlp(para)
-                    # 获取段落的语言特征
-                    features = {
-                        'text': para[:100] + '...' if len(para) > 100 else para,
-                        'language': lang,
-                        'tokens': len(doc),
-                        'sentences': len(list(doc.sents))
-                    }
-                    language_info.append(features)
+                    if lang in language_distribution:
+                        language_distribution[lang] += 1
+                    else:
+                        language_distribution[lang] = 1
                 except Exception as e:
                     print(f"Error processing paragraph: {str(e)}")
                     continue
             
-            return {
-                "language_analysis": language_info,
-                "document_stats": {
-                    "total_paragraphs": len(paragraphs),
-                    "processed_paragraphs": len(language_info)
+            # 计算比例
+            total_paragraphs = sum(language_distribution.values())
+            if total_paragraphs > 0:
+                language_distribution = {
+                    lang: count / total_paragraphs 
+                    for lang, count in language_distribution.items()
                 }
+            
+            return {
+                "primary_language": primary_language,
+                "language_distribution": language_distribution
             }
             
     except ModelError as e:
